@@ -1,0 +1,823 @@
+/* Calc app: input handling, rendering and storage. Math lives in core.js. */
+(function () {
+  'use strict';
+  const C = window.Core;
+  const $ = (s) => document.querySelector(s);
+
+  /* ---------- storage ---------- */
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem('calc.' + k); return v == null ? d : JSON.parse(v); } catch (_) { return d; } },
+    set(k, v) { try { localStorage.setItem('calc.' + k, JSON.stringify(v)); } catch (_) { /* private mode / full */ } },
+  };
+  const ser = (x) => (x.q ? { n: String(x.n), d: String(x.d) } : { v: x.v });
+  const des = (o) => ('n' in o ? { q: true, n: BigInt(o.n), d: BigInt(o.d) } : { q: false, v: o.v });
+
+  const settings = Object.assign({ mode: 'calc', deg: true, prec: 0, rate: '24', unit: 'tc', sci: false }, store.get('settings', {}));
+  if (!C.rateById(settings.rate)) settings.rate = '24';
+  const saveSettings = () => store.set('settings', settings);
+
+  let history = store.get('history', []);
+  if (!Array.isArray(history)) history = [];
+  let memory = store.get('memory', [null, null, null]);
+  if (!Array.isArray(memory) || memory.length !== 3) memory = [null, null, null];
+
+  const HISTORY_MAX = 50;
+  function addHistory(entry) {
+    history.unshift(entry);
+    if (history.length > HISTORY_MAX) history.length = HISTORY_MAX;
+    store.set('history', history);
+  }
+
+  /* ---------- small UI helpers ---------- */
+  const app = $('#app');
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 1300);
+  }
+  function shake(el) {
+    el.classList.remove('shake');
+    void el.offsetWidth;
+    el.classList.add('shake');
+  }
+  // Shrink text to fit its box: one measurement, no loops.
+  function fit(el, max, min) {
+    el.style.fontSize = max + 'px';
+    const w = el.clientWidth, sw = el.scrollWidth;
+    if (sw > w + 1) el.style.fontSize = Math.max(min, Math.floor((max * w) / sw)) + 'px';
+  }
+
+  const fracHTML = (fr) => {
+    const pre = (fr.approx ? '<span class="ap">≈</span>' : '') + (fr.neg ? '−' : '');
+    if (fr.n === 0n) return pre + C.group(String(fr.w));
+    const whole = fr.w > 0n ? C.group(String(fr.w)) + '<span class="sp"></span>' : '';
+    return pre + whole + `<span class="fr"><sup>${fr.n}</sup>⁄<sub>${fr.d}</sub></span>`;
+  };
+  // A stored value, shown the way it was used (fraction or decimal).
+  function valueHTML(x, frac) {
+    if (frac && !C.isInt(x)) {
+      const fr = C.toFrac(x, 0);
+      if (fr) return fracHTML(fr);
+    }
+    return C.fmtDec(x);
+  }
+
+  /* =====================================================================
+     Calculator
+     ===================================================================== */
+  const cs = { tokens: [], done: false, result: null, exprHTML: '', prev: null, error: null, view: null };
+  const OPERAND_END = new Set(['num', 'val', 'const', 'rp', 'pct', 'post']);
+  const lastTok = () => cs.tokens[cs.tokens.length - 1];
+  const incomplete = (t) => !!t && t.k === 'num' && t.parts.includes('');
+  const endsOperand = (t) => !!t && OPERAND_END.has(t.k) && !incomplete(t);
+  const openCount = (toks) => toks.reduce((n, t) => n + (t.k === 'lp') - (t.k === 'rp'), 0);
+  const isUnary = (toks, i) => { const p = toks[i - 1]; return !p || p.k === 'op' || p.k === 'lp'; };
+
+  function fresh() { cs.tokens = []; cs.done = false; cs.error = null; cs.view = null; cs.prev = null; }
+  function fromResult() {
+    const r = cs.result;
+    fresh();
+    if (r) cs.tokens.push({ k: 'val', x: r.x, frac: r.frac, neg: false });
+  }
+  function timesIfNeeded() { if (endsOperand(lastTok())) cs.tokens.push({ k: 'op', v: '×' }); }
+
+  const actions = {
+    digit(d) {
+      if (cs.done) fresh();
+      const t = lastTok();
+      if (t && t.k === 'num') {
+        const i = t.parts.length - 1, s = t.parts[i];
+        const full = t.parts.length === 1 ? s.replace('.', '').length >= 15 : s.length >= 6;
+        if (full) return false;
+        t.parts[i] = s === '0' ? d : s + d;
+        return;
+      }
+      timesIfNeeded();
+      cs.tokens.push({ k: 'num', parts: [d], neg: false });
+    },
+    dot() {
+      if (cs.done) fresh();
+      const t = lastTok();
+      if (t && t.k === 'num') {
+        if (t.parts.length > 1 || t.parts[0].includes('.')) return false;
+        t.parts[0] += '.';
+        return;
+      }
+      timesIfNeeded();
+      cs.tokens.push({ k: 'num', parts: ['0.'], neg: false });
+    },
+    // a b/c key: 3 → 3⁄▢ ; 3⁄5 → 3 5⁄▢
+    frac() {
+      if (cs.done) return false;
+      const t = lastTok();
+      if (!t || t.k !== 'num') return false;
+      const p = t.parts;
+      if (p.length === 1 && !p[0].includes('.')) { p.push(''); return; }
+      if (p.length === 2 && p[1] !== '') { t.parts = [p[0], p[1], '']; return; }
+      return false;
+    },
+    op(o) {
+      if (cs.done) {
+        if (cs.result) fromResult();
+        else { fresh(); if (o !== '−') return false; }
+      }
+      const t = lastTok();
+      if (incomplete(t)) return false;
+      if (!t || t.k === 'lp') {
+        if (o !== '−') return false;
+        cs.tokens.push({ k: 'op', v: '−' });
+        return;
+      }
+      if (t.k === 'op') {
+        if (o === '−' && t.v !== '−' && t.v !== '+') { cs.tokens.push({ k: 'op', v: '−' }); return; } // 5 × −3
+        while (lastTok() && lastTok().k === 'op') cs.tokens.pop();
+        const before = lastTok();
+        if (!before || before.k === 'lp') { if (o === '−') cs.tokens.push({ k: 'op', v: '−' }); return; }
+      }
+      cs.tokens.push({ k: 'op', v: o });
+    },
+    postfix(kind, v) {
+      if (cs.done) { if (!cs.result) return false; fromResult(); }
+      if (!endsOperand(lastTok())) return false;
+      cs.tokens.push(kind === 'pct' ? { k: 'pct' } : { k: 'post', v });
+    },
+    open(fn = null) {
+      if (cs.done) fresh();
+      if (incomplete(lastTok())) return false;
+      timesIfNeeded();
+      cs.tokens.push({ k: 'lp', fn });
+    },
+    close() {
+      if (cs.done || openCount(cs.tokens) <= 0 || !endsOperand(lastTok())) return false;
+      cs.tokens.push({ k: 'rp' });
+    },
+    konst(v) {
+      if (cs.done) fresh();
+      if (incomplete(lastTok())) return false;
+      timesIfNeeded();
+      cs.tokens.push({ k: 'const', v });
+    },
+    powerOf(base) { // eˣ and 10ˣ → e^( and 10^(
+      if (cs.done) fresh();
+      if (incomplete(lastTok())) return false;
+      timesIfNeeded();
+      cs.tokens.push(base === 'e' ? { k: 'const', v: 'e' } : { k: 'num', parts: ['10'], neg: false });
+      cs.tokens.push({ k: 'op', v: '^' }, { k: 'lp', fn: null });
+    },
+    negate() {
+      if (cs.done) { if (!cs.result) return false; fromResult(); }
+      const t = lastTok();
+      if (t && (t.k === 'num' || t.k === 'val')) { t.neg = !t.neg; return; }
+      if (t && t.k === 'op' && t.v === '−' && isUnary(cs.tokens, cs.tokens.length - 1)) { cs.tokens.pop(); return; }
+      if (!t || t.k === 'op' || t.k === 'lp') { cs.tokens.push({ k: 'op', v: '−' }); return; }
+      return false;
+    },
+    back() {
+      if (cs.done) { // bring the last expression back to edit it
+        const prev = cs.prev;
+        fresh();
+        if (prev) cs.tokens = prev;
+        return;
+      }
+      const t = lastTok();
+      if (!t) return false;
+      if (t.k === 'num') {
+        const i = t.parts.length - 1;
+        if (t.parts[i] === '') { t.parts.pop(); return; }
+        t.parts[i] = t.parts[i].slice(0, -1);
+        if (i === 0 && t.parts[0] === '') cs.tokens.pop();
+        return;
+      }
+      cs.tokens.pop();
+    },
+    clear() { fresh(); cs.result = null; },
+    equals() {
+      if (cs.done || !cs.tokens.length) return false;
+      const toks = C.trimTrailing(cs.tokens);
+      if (!toks.length) return false;
+      try {
+        const x = C.evaluate(toks, { deg: settings.deg });
+        const frac = C.hasFraction(toks);
+        cs.prev = cs.tokens;
+        cs.exprHTML = tokensHTML(toks, true) + ' =';
+        cs.result = { x, frac };
+        cs.done = true;
+        cs.view = null;
+        addHistory({ m: 'c', e: cs.exprHTML, x: ser(x), f: frac, t: Date.now() });
+      } catch (e) {
+        if (!(e instanceof C.CalcError)) console.error(e);
+        cs.error = e instanceof C.CalcError ? e.message : 'Error';
+        return false;
+      }
+    },
+    insert(v) { // a value from memory or history
+      if (cs.done) fresh();
+      const t = lastTok();
+      if (t && (t.k === 'num' || t.k === 'val')) cs.tokens.pop();
+      else timesIfNeeded();
+      cs.tokens.push({ k: 'val', x: v.x, frac: v.frac, neg: false });
+    },
+  };
+
+  const FN_KEYS = { sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, ln: 1, log: 1, '√': 1, '∛': 1 };
+  function calcKey(k) {
+    const hadError = !!cs.error;
+    cs.error = null;
+    let r;
+    if (/^\d$/.test(k)) r = actions.digit(k);
+    else if (FN_KEYS[k]) r = actions.open(k);
+    else switch (k) {
+      case '.': r = actions.dot(); break;
+      case 'frac': r = actions.frac(); break;
+      case '+': case '−': case '×': case '÷': case '^': r = actions.op(k); break;
+      case 'pct': r = actions.postfix('pct'); break;
+      case 'sq': r = actions.postfix('post', '²'); break;
+      case 'inv': r = actions.postfix('post', '⁻¹'); break;
+      case 'fact': r = actions.postfix('post', '!'); break;
+      case '(': r = actions.open(); break;
+      case ')': r = actions.close(); break;
+      case 'π': case 'e': r = actions.konst(k); break;
+      case 'exp': r = actions.powerOf('e'); break;
+      case 'pow10': r = actions.powerOf('10'); break;
+      case 'neg': r = actions.negate(); break;
+      case 'back': r = hadError ? undefined : actions.back(); break;
+      case 'ac': r = actions.clear(); break;
+      case '=': r = actions.equals(); break;
+      case 'fn':
+        settings.sci = !settings.sci; saveSettings(); applySci(); break;
+      case 'deg':
+        settings.deg = !settings.deg; saveSettings(); break;
+    }
+    if (r === false) shake(cs.error ? $('#cRes') : $('#cDisplay'));
+    renderCalc();
+    saveSoon();
+  }
+
+  /* ---------- calc rendering ---------- */
+  const FN_LABEL = { sin: 'sin', cos: 'cos', tan: 'tan', asin: 'sin⁻¹', acos: 'cos⁻¹', atan: 'tan⁻¹', ln: 'ln', log: 'log', '√': '√', '∛': '∛' };
+  const groupTyped = (s) => { const [i, f] = s.split('.'); return C.group(i) + (f !== undefined ? '.' + f : ''); };
+  const part = (s) => (s === '' ? '<span class="ph"></span>' : C.group(s));
+
+  function numHTML(t) {
+    const p = t.parts, sg = t.neg ? '−' : '';
+    if (p.length === 1) return sg + groupTyped(p[0]);
+    const f = `<span class="fr"><sup>${part(p[p.length - 2])}</sup>⁄<sub>${part(p[p.length - 1])}</sub></span>`;
+    return sg + (p.length === 3 ? C.group(p[0]) + '<span class="sp"></span>' : '') + f;
+  }
+
+  function tokensHTML(toks, closeAll) {
+    let h = '';
+    toks.forEach((t, i) => {
+      const afterOp = i > 0 && toks[i - 1].k === 'op';
+      switch (t.k) {
+        case 'num': { const s = numHTML(t); h += t.neg && afterOp ? '(' + s + ')' : s; break; }
+        case 'val': {
+          const x = t.neg ? C.neg(t.x) : t.x;
+          const s = valueHTML(x, t.frac);
+          h += C.sign(x) < 0 && afterOp ? '(' + s + ')' : s;
+          break;
+        }
+        case 'const': h += t.v; break;
+        case 'op':
+          if (t.v === '^') h += '<span class="o">^</span>';
+          else if (t.v === '−' && isUnary(toks, i)) h += '−';
+          else h += `<span class="o">${t.v}</span>`;
+          break;
+        case 'lp': h += (t.fn ? FN_LABEL[t.fn] : '') + '('; break;
+        case 'rp': h += ')'; break;
+        case 'pct': h += '%'; break;
+        case 'post': h += t.v; break;
+      }
+    });
+    const open = openCount(toks);
+    if (open > 0) h += closeAll ? ')'.repeat(open) : `<span class="gh">${')'.repeat(open)}</span>`;
+    return h;
+  }
+
+  function preview() {
+    const toks = C.trimTrailing(cs.tokens);
+    if (!toks.length) return null;
+    if (toks.length === 1 && toks[0].k === 'num' && toks[0].parts.length === 1) return null;
+    try { return { x: C.evaluate(toks, { deg: settings.deg }), frac: C.hasFraction(toks) }; } catch (_) { return null; }
+  }
+  function currentValue() {
+    if (cs.done) return cs.result;
+    const toks = C.trimTrailing(cs.tokens);
+    if (!toks.length) return null;
+    try { return { x: C.evaluate(toks, { deg: settings.deg }), frac: C.hasFraction(toks) }; } catch (_) { return null; }
+  }
+
+  // How to show a value: main line, secondary line, and which chips apply.
+  function present(v) {
+    const dec = C.fmtDec(v.x);
+    if (C.isInt(v.x)) return { main: dec, alt: '', chips: false };
+    const fr = C.toFrac(v.x, settings.prec);
+    const wantFrac = cs.view ? cs.view === 'frac' : v.frac;
+    if (wantFrac && fr) return { main: fracHTML(fr), alt: '= ' + dec, chips: true, isFrac: true };
+    return { main: dec, alt: v.frac && fr ? fracHTML(fr) : '', chips: true, isFrac: false };
+  }
+
+  const PRECS = [0, 2, 4, 8, 16, 32, 64];
+  function renderCalc() {
+    const disp = $('#cDisplay'), exprEl = $('#cExpr'), resEl = $('#cRes'), altEl = $('#cAlt');
+    const fd = $('#fdChip'), pc = $('#precChip');
+    disp.classList.toggle('done', cs.done);
+    resEl.classList.remove('err');
+    let p = null;
+
+    if (cs.done) {
+      exprEl.innerHTML = cs.exprHTML;
+      p = present(cs.result);
+      resEl.innerHTML = p.main;
+      altEl.innerHTML = p.alt;
+      fit(exprEl, 22, 14);
+      fit(resEl, 76, 30);
+    } else {
+      exprEl.innerHTML = cs.tokens.length ? tokensHTML(cs.tokens) : '<span class="zero">0</span>';
+      if (cs.error) {
+        resEl.textContent = cs.error;
+        resEl.classList.add('err');
+        altEl.innerHTML = '';
+      } else {
+        const pv = preview();
+        p = pv && present(pv);
+        resEl.innerHTML = p ? '= ' + p.main : '';
+        altEl.innerHTML = p ? p.alt : '';
+      }
+      fit(exprEl, 56, 28);
+      fit(resEl, 28, 16);
+      exprEl.scrollLeft = exprEl.scrollWidth;
+    }
+
+    const showChips = !!(p && p.chips);
+    fd.hidden = !showChips;
+    pc.hidden = !(showChips && p.isFrac);
+    if (showChips) fd.textContent = p.isFrac ? '⇄ Decimal' : '⇄ Fraction';
+    pc.textContent = settings.prec ? `Nearest 1/${settings.prec}` : 'Exact';
+    $('#degKey').textContent = settings.deg ? 'DEG' : 'RAD';
+    renderMemory();
+  }
+
+  function applySci() {
+    app.classList.toggle('sci-open', settings.sci);
+    $('#sci').hidden = !settings.sci;
+    $('#fnKey').classList.toggle('on', settings.sci);
+  }
+
+  $('#fdChip').addEventListener('click', () => {
+    const v = cs.done ? cs.result : preview();
+    if (!v) return;
+    const showingFrac = present(v).isFrac;
+    cs.view = showingFrac ? 'dec' : 'frac';
+    if (!showingFrac && !C.toFrac(v.x, settings.prec)) {
+      // No tidy exact fraction (e.g. π): fall back to nearest 1/16 so the button always does something.
+      settings.prec = 16; saveSettings();
+      toast('Rounded to nearest 1/16');
+    }
+    renderCalc();
+    saveSoon();
+  });
+  $('#precChip').addEventListener('click', () => {
+    settings.prec = PRECS[(PRECS.indexOf(settings.prec) + 1) % PRECS.length];
+    saveSettings();
+    renderCalc();
+  });
+
+  /* ---------- memory (3 slots) ---------- */
+  function renderMemory() {
+    document.querySelectorAll('.slot').forEach((el) => {
+      const m = memory[+el.dataset.slot];
+      el.classList.toggle('empty', !m);
+      el.querySelector('.val').innerHTML = m ? valueHTML(des(m.x), m.f) : 'tap to save';
+    });
+  }
+  function memSave(i) {
+    const v = currentValue();
+    if (!v) { shake($('#mem')); toast('Nothing to save yet'); return; }
+    memory[i] = { x: ser(v.x), f: v.frac };
+    store.set('memory', memory);
+    renderMemory();
+    const el = document.querySelector(`.slot[data-slot="${i}"]`);
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 350);
+    toast(`Saved to M${i + 1}`);
+  }
+  function memRecall(i) {
+    const m = memory[i];
+    cs.error = null;
+    actions.insert({ x: des(m.x), frac: m.f });
+    renderCalc();
+    saveSoon();
+  }
+
+  let memTarget = -1;
+  function openMemSheet(i) {
+    memTarget = i;
+    const m = memory[i];
+    $('#memTitle').innerHTML = `M${i + 1}<b>${valueHTML(des(m.x), m.f)}</b>`;
+    $('#memScrim').classList.add('open');
+  }
+  $('#memScrim').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-a]');
+    if (!a && e.target !== e.currentTarget) return;
+    $('#memScrim').classList.remove('open');
+    if (!a) return;
+    const i = memTarget;
+    if (a.dataset.a === 'recall') memRecall(i);
+    else if (a.dataset.a === 'replace') memSave(i);
+    else if (a.dataset.a === 'clear') { memory[i] = null; store.set('memory', memory); renderMemory(); toast(`Cleared M${i + 1}`); }
+  });
+
+  // Tap: save if empty, recall if full. Long-press: options.
+  (function bindSlots() {
+    let timer = null, longFired = false, slot = null;
+    const mem = $('#mem');
+    mem.addEventListener('pointerdown', (e) => {
+      slot = e.target.closest('.slot');
+      if (!slot) return;
+      e.preventDefault();
+      slot.classList.add('down');
+      longFired = false;
+      const i = +slot.dataset.slot;
+      timer = setTimeout(() => {
+        timer = null;
+        if (memory[i]) { longFired = true; slot.classList.remove('down'); openMemSheet(i); }
+      }, 450);
+    });
+    const end = (fire) => () => {
+      if (!slot) return;
+      slot.classList.remove('down');
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (fire && !longFired) {
+        const i = +slot.dataset.slot;
+        if (memory[i]) memRecall(i); else memSave(i);
+      }
+      slot = null;
+    };
+    mem.addEventListener('pointerup', end(true));
+    mem.addEventListener('pointercancel', end(false));
+    mem.addEventListener('pointerleave', end(false));
+    mem.addEventListener('contextmenu', (e) => e.preventDefault());
+  })();
+
+  /* =====================================================================
+     Timecode
+     ===================================================================== */
+  const ts = { entry: '', acc: null, op: null, tape: '', done: false, result: null, error: null };
+  const rate = () => C.rateById(settings.rate);
+  const isMul = () => ts.op === '×' || ts.op === '÷';
+
+  function entryValue() {
+    if (isMul()) return parseInt(ts.entry || '0', 10);
+    if (settings.unit === 'tc') return C.tcToFrames(C.digitsToTC(ts.entry), rate());
+    return parseInt(ts.entry || '0', 10);
+  }
+  const fmtFrames = (f) => (f < 0 ? '−' : '') + C.group(String(Math.abs(f)));
+  const fmtMain = (f) => (settings.unit === 'tc' ? C.framesToTCString(f, rate()) : fmtFrames(f));
+  const fmtUnit = (f) => (settings.unit === 'tc' ? C.framesToTCString(f, rate()) : fmtFrames(f) + ' fr');
+  const fmtEntry = () => (isMul() ? C.group(ts.entry || '0') : fmtUnit(entryValue()));
+
+  function applyOp(a, op, v) {
+    switch (op) {
+      case '+': return a + v;
+      case '−': return a - v;
+      case '×': return Math.round(a * v);
+      case '÷':
+        if (v === 0) throw new C.CalcError('Can’t divide by 0');
+        return Math.round(a / v);
+    }
+    return v;
+  }
+  function tReset() { ts.entry = ''; ts.acc = null; ts.op = null; ts.tape = ''; ts.done = false; ts.result = null; }
+
+  function tcKey(k) {
+    ts.error = null;
+    let r;
+    try { r = tcAction(k); } catch (e) {
+      if (!(e instanceof C.CalcError)) console.error(e);
+      ts.error = e.message || 'Error';
+      r = false;
+    }
+    if (r === false) shake($('#tDisplay'));
+    renderTC();
+    saveSoon();
+  }
+
+  function tcAction(k) {
+    if (/^\d+$/.test(k)) {
+      if (ts.done || (ts.acc !== null && !ts.op)) tReset();
+      const max = isMul() ? 6 : settings.unit === 'tc' ? 8 : 9;
+      let e = ts.entry + k;
+      e = settings.unit === 'tc' && !isMul() ? e.replace(/^0+/, '') : e.replace(/^0+(?=\d)/, '');
+      if (e.length > max) return false;
+      ts.entry = e;
+      return;
+    }
+    switch (k) {
+      case 'ac': tReset(); return;
+      case 'back':
+        if (ts.done) { tReset(); return; }
+        if (ts.entry) { ts.entry = ts.entry.slice(0, -1); return; }
+        if (ts.op) { ts.op = null; return; }
+        if (ts.acc !== null) { tReset(); return; }
+        return false;
+      case '+': case '−': case '×': case '÷': {
+        if (ts.done) {
+          ts.acc = ts.result; ts.tape = fmtUnit(ts.result);
+          ts.done = false; ts.result = null; ts.entry = ''; ts.op = k;
+          return;
+        }
+        if (ts.entry === '') {
+          if (ts.acc === null) return false;
+          if (!ts.op) ts.tape = fmtUnit(ts.acc);
+          ts.op = k; // change operator
+          return;
+        }
+        const v = entryValue();
+        if (ts.acc === null || !ts.op) { ts.acc = v; ts.tape = fmtEntry(); }
+        else { ts.tape += ` ${ts.op} ${fmtEntry()}`; ts.acc = applyOp(ts.acc, ts.op, v); }
+        ts.op = k; ts.entry = '';
+        return;
+      }
+      case '=': {
+        if (ts.done) return false;
+        let result, expr;
+        if (ts.op && ts.entry !== '') { result = applyOp(ts.acc, ts.op, entryValue()); expr = `${ts.tape} ${ts.op} ${fmtEntry()}`; }
+        else if (ts.op) { result = ts.acc; expr = ts.tape; }
+        else if (ts.entry !== '') { result = entryValue(); expr = fmtEntry(); }
+        else if (ts.acc !== null) { result = ts.acc; expr = fmtUnit(ts.acc); }
+        else return false;
+        ts.tape = expr + ' =';
+        ts.result = result; ts.done = true; ts.acc = null; ts.op = null; ts.entry = '';
+        addHistory({ m: 't', e: expr, fr: result, r: settings.rate, u: settings.unit, t: Date.now() });
+        return;
+      }
+    }
+  }
+
+  // Typed TC: digits fill from the right; untyped places stay dim.
+  function typedTC(entry, r) {
+    const d = entry.padStart(8, '0');
+    const firstTyped = 8 - entry.length;
+    let h = '';
+    for (let i = 0; i < 8; i++) {
+      if (i && i % 2 === 0) {
+        const sep = i === 6 && r.drop ? ';' : ':';
+        h += i > firstTyped ? sep : `<span class="dz">${sep}</span>`;
+      }
+      h += i >= firstTyped ? d[i] : `<span class="dz">${d[i]}</span>`;
+    }
+    return h;
+  }
+
+  function renderTC() {
+    const r = rate();
+    $('#rateLabel').textContent = r.label;
+    $('#rateSel').value = r.id;
+    document.querySelectorAll('#unitSeg button').forEach((b) => b.classList.toggle('on', b.dataset.unit === settings.unit));
+
+    const tape = $('#tTape'), main = $('#tMain');
+    let cur = null, mainHTML;
+    if (ts.done) {
+      mainHTML = fmtMain(ts.result);
+      cur = ts.result;
+      tape.textContent = ts.tape;
+    } else {
+      tape.textContent = ts.tape ? `${ts.tape}${ts.op ? ' ' + ts.op : ''}` : '';
+      if (isMul()) {
+        mainHTML = `<span class="o">${ts.op}</span>` + (ts.entry ? C.group(ts.entry) : '<span class="dz">0</span>');
+        cur = ts.entry ? applyOpSafe(ts.acc, ts.op, entryValue()) : null;
+      } else if (ts.entry !== '') {
+        mainHTML = settings.unit === 'tc' ? typedTC(ts.entry, r) : C.group(ts.entry);
+        cur = entryValue();
+      } else if (ts.acc !== null && !ts.op) {
+        mainHTML = fmtMain(ts.acc);
+        cur = ts.acc;
+      } else {
+        mainHTML = settings.unit === 'tc' ? typedTC('', r) : '<span class="dz">0</span>';
+        cur = ts.op ? null : 0;
+      }
+    }
+    if (ts.error) { main.textContent = ts.error; main.classList.add('err'); }
+    else { main.innerHTML = mainHTML; main.classList.remove('err'); }
+    fit(main, 60, 26);
+    tape.scrollLeft = tape.scrollWidth;
+
+    const rows = [];
+    const dash = '—';
+    if (settings.unit === 'tc') rows.push(['Frames', cur === null ? dash : fmtFrames(cur)]);
+    else rows.push(['Timecode', cur === null ? dash : C.framesToTCString(cur, r)]);
+    rows.push(['Real time', cur === null ? dash : C.realTime(cur, r)]);
+    rows.push(['35mm ft+fr', cur === null ? dash : C.feet35(cur)]);
+    $('#tReads').innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+  }
+  function applyOpSafe(a, op, v) { try { return applyOp(a, op, v); } catch (_) { return null; } }
+
+  // Rate picker
+  (function initRates() {
+    const sel = $('#rateSel');
+    sel.innerHTML = C.RATES.map((r) => `<option value="${r.id}">${r.label}</option>`).join('');
+    sel.addEventListener('change', () => {
+      const old = rate();
+      settings.rate = sel.value;
+      const nw = rate();
+      // Working in TC: keep the timecode, recount frames. Working in frames: keep the frame count.
+      if (settings.unit === 'tc') {
+        const conv = (f) => (f === null ? null : C.tcToFrames(C.framesToTC(f, old), nw));
+        ts.acc = conv(ts.acc);
+        ts.result = conv(ts.result);
+      }
+      if (ts.done) ts.tape = '';
+      saveSettings();
+      renderTC();
+      saveSoon();
+    });
+  })();
+
+  $('#unitSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-unit]');
+    if (!b || b.dataset.unit === settings.unit) return;
+    // Convert what's being typed so the value stays the same.
+    if (ts.entry && !isMul()) {
+      const f = entryValue();
+      settings.unit = b.dataset.unit;
+      ts.entry = settings.unit === 'tc' ? C.framesToDigits(f, rate()) : String(f);
+    } else settings.unit = b.dataset.unit;
+    saveSettings();
+    renderTC();
+    saveSoon();
+  });
+
+  /* =====================================================================
+     History
+     ===================================================================== */
+  const sheet = $('#histSheet');
+  function fmtTime(t) {
+    const d = new Date(t), now = new Date();
+    const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + time;
+  }
+  function renderHistory() {
+    const list = $('#histList');
+    if (!history.length) {
+      list.innerHTML = '<li class="empty-note">No calculations yet.<br>Your last 50 will show up here.</li>';
+      return;
+    }
+    list.innerHTML = history.map((h, i) => {
+      if (h.m === 't') {
+        const r = C.rateById(h.r) || rate();
+        return `<li><button class="hitem" data-i="${i}">
+          <div class="h-top"><span class="h-tag tc">${r.label}</span><span class="h-expr"><span>${escapeHTML(h.e)} =</span></span></div>
+          <span class="h-res"><span class="mono">${C.framesToTCString(h.fr, r)}</span></span>
+          <span class="h-sub">${fmtFrames(h.fr)} fr · ${fmtTime(h.t)}</span></button></li>`;
+      }
+      const v = { x: des(h.x), frac: h.f };
+      const fr = h.f && !C.isInt(v.x) ? C.toFrac(v.x, settings.prec) : null;
+      return `<li><button class="hitem" data-i="${i}">
+        <div class="h-top"><span class="h-tag">${fmtTime(h.t)}</span><span class="h-expr"><span>${h.e}</span></span></div>
+        <span class="h-res">${fr ? fracHTML(fr) : C.fmtDec(v.x)}</span>
+        ${fr ? `<span class="h-sub">= ${C.fmtDec(v.x)}</span>` : ''}</button></li>`;
+    }).join('');
+  }
+  const escapeHTML = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  function openHistory() { renderHistory(); sheet.classList.add('open'); sheet.setAttribute('aria-hidden', 'false'); $('#histList').scrollTop = 0; }
+  function closeHistory() { sheet.classList.remove('open'); sheet.setAttribute('aria-hidden', 'true'); }
+  $('#histBtn').addEventListener('click', openHistory);
+  $('#histClose').addEventListener('click', closeHistory);
+  $('#histClear').addEventListener('click', () => {
+    if (!history.length) return;
+    if (!confirm('Clear all history?')) return;
+    history = [];
+    store.set('history', history);
+    renderHistory();
+  });
+  $('#histList').addEventListener('click', (e) => {
+    const b = e.target.closest('.hitem');
+    if (!b) return;
+    const h = history[+b.dataset.i];
+    if (!h) return;
+    if (h.m === 't') {
+      setMode('tc');
+      settings.rate = C.rateById(h.r) ? h.r : settings.rate;
+      saveSettings();
+      tReset();
+      ts.result = h.fr; ts.done = true; ts.tape = h.e + ' =';
+      renderTC();
+    } else {
+      setMode('calc');
+      const v = { x: des(h.x), frac: h.f };
+      const t = lastTok();
+      if (!cs.done && t && (t.k === 'op' || t.k === 'lp')) actions.insert(v); // drop it into the expression
+      else { fresh(); cs.result = v; cs.done = true; cs.exprHTML = h.e; cs.prev = null; }
+      renderCalc();
+    }
+    saveSoon();
+    closeHistory();
+  });
+
+  /* =====================================================================
+     Mode, keys, keyboard, session
+     ===================================================================== */
+  function setMode(m) {
+    settings.mode = m;
+    app.dataset.mode = m;
+    document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
+    saveSettings();
+    if (m === 'calc') renderCalc(); else renderTC();
+  }
+  $('#modeSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-mode]');
+    if (b) setMode(b.dataset.mode);
+  });
+
+  // Keys fire on touch-down for an instant response.
+  const pressed = new Map();
+  function bindPad(el, handler) {
+    el.addEventListener('pointerdown', (e) => {
+      const b = e.target.closest('[data-k]');
+      if (!b || !el.contains(b)) return;
+      e.preventDefault();
+      b.classList.add('down');
+      pressed.set(e.pointerId, b);
+      handler(b.dataset.k);
+    });
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+  const release = (e) => { const b = pressed.get(e.pointerId); if (b) { b.classList.remove('down'); pressed.delete(e.pointerId); } };
+  document.addEventListener('pointerup', release);
+  document.addEventListener('pointercancel', release);
+  bindPad($('#cPad'), calcKey);
+  bindPad($('#sci'), calcKey);
+  bindPad($('#tPad'), tcKey);
+
+  // Hardware keyboard (iPad / Mac).
+  const KEYMAP = { '*': '×', x: '×', '/': '÷', '-': '−', '+': '+', Enter: '=', '=': '=', Backspace: 'back', Escape: 'ac', Delete: 'ac', '.': '.', ',': '.', '(': '(', ')': ')', '%': 'pct', '^': '^', f: 'frac', '_': 'frac' };
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (sheet.classList.contains('open')) { if (e.key === 'Escape') closeHistory(); return; }
+    if ($('#memScrim').classList.contains('open')) { if (e.key === 'Escape') $('#memScrim').classList.remove('open'); return; }
+    const k = /^\d$/.test(e.key) ? e.key : KEYMAP[e.key];
+    if (!k) return;
+    e.preventDefault();
+    const pad = settings.mode === 'calc' ? $('#cPad') : $('#tPad');
+    const b = pad.querySelector(`[data-k="${CSS.escape(k)}"]`);
+    if (b) { b.classList.add('down'); setTimeout(() => b.classList.remove('down'), 90); }
+    if (settings.mode === 'calc') calcKey(k);
+    else if (b) tcKey(k);
+  });
+
+  // Remember what was on screen, so reopening the app picks up where you left off.
+  let saveTimer = null;
+  function saveSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveSession, 250);
+  }
+  function serTok(t) { return t.k === 'val' ? { ...t, x: ser(t.x) } : t; }
+  function desTok(t) { return t.k === 'val' ? { ...t, x: des(t.x) } : t; }
+  function saveSession() {
+    store.set('session', {
+      c: {
+        tokens: cs.tokens.map(serTok), done: cs.done, exprHTML: cs.exprHTML, view: cs.view,
+        result: cs.result && { x: ser(cs.result.x), f: cs.result.frac },
+        prev: cs.prev && cs.prev.map(serTok),
+      },
+      t: { entry: ts.entry, acc: ts.acc, op: ts.op, tape: ts.tape, done: ts.done, result: ts.result },
+    });
+  }
+  function loadSession() {
+    const s = store.get('session', null);
+    if (!s) return;
+    try {
+      const c = s.c;
+      cs.tokens = (c.tokens || []).map(desTok);
+      cs.done = !!c.done && !!c.result;
+      cs.exprHTML = c.exprHTML || '';
+      cs.view = c.view || null;
+      cs.result = c.result ? { x: des(c.result.x), frac: !!c.result.f } : null;
+      cs.prev = c.prev ? c.prev.map(desTok) : null;
+      Object.assign(ts, s.t || {});
+    } catch (_) {
+      fresh(); tReset();
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveSession(); });
+
+  // Pinch-zoom guard for older iOS.
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+  window.addEventListener('resize', () => { if (settings.mode === 'calc') renderCalc(); else renderTC(); });
+
+  /* ---------- start ---------- */
+  loadSession();
+  applySci();
+  setMode(settings.mode);
+  if (settings.mode === 'calc') renderTC(); else renderCalc(); // fill the hidden view too
+
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
