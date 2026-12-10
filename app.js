@@ -44,7 +44,9 @@
     el.classList.add('shake');
   }
   // Shrink text to fit its box: one measurement, no loops.
-  function fit(el, max, min) {
+  // `room` (px) also caps the size by the height left over in the display.
+  function fit(el, max, min, room) {
+    if (room !== undefined) max = Math.max(min, Math.min(max, Math.floor(room / 1.22)));
     el.style.fontSize = max + 'px';
     const w = el.clientWidth, sw = el.scrollWidth;
     if (sw > w + 1) el.style.fontSize = Math.max(min, Math.floor((max * w) / sw)) + 'px';
@@ -333,8 +335,6 @@
       p = present(cs.result);
       resEl.innerHTML = p.main;
       altEl.innerHTML = p.alt;
-      fit(exprEl, 22, 14);
-      fit(resEl, 76, 30);
     } else {
       exprEl.innerHTML = cs.tokens.length ? tokensHTML(cs.tokens) : '<span class="zero">0</span>';
       if (cs.error) {
@@ -347,9 +347,6 @@
         resEl.innerHTML = p ? '= ' + p.main : '';
         altEl.innerHTML = p ? p.alt : '';
       }
-      fit(exprEl, 56, 28);
-      fit(resEl, 28, 16);
-      exprEl.scrollLeft = exprEl.scrollWidth;
     }
 
     const showChips = !!(p && p.chips);
@@ -357,6 +354,19 @@
     pc.hidden = !(showChips && p.isFrac);
     if (showChips) fd.textContent = p.isFrac ? '⇄ Decimal' : '⇄ Fraction';
     pc.textContent = settings.prec ? `Nearest 1/${settings.prec}` : 'Exact';
+    const altRow = altEl.parentElement;
+    altRow.classList.toggle('empty', !showChips && !altEl.innerHTML);
+
+    // Size the two lines to the space the display really has (short phones, f(x) panel open).
+    const room = disp.clientHeight - 4 - altRow.offsetHeight;
+    if (cs.done) {
+      fit(exprEl, room < 120 ? 16 : 22, 13);
+      fit(resEl, 76, 24, room - exprEl.offsetHeight);
+    } else {
+      fit(resEl, 28, 16);
+      fit(exprEl, 56, 22, room - resEl.offsetHeight);
+      exprEl.scrollLeft = exprEl.scrollWidth;
+    }
     $('#degKey').textContent = settings.deg ? 'DEG' : 'RAD';
     renderMemory();
   }
@@ -603,8 +613,6 @@
     }
     if (ts.error) { main.textContent = ts.error; main.classList.add('err'); }
     else { main.innerHTML = mainHTML; main.classList.remove('err'); }
-    fit(main, 60, 26);
-    tape.scrollLeft = tape.scrollWidth;
 
     const rows = [];
     const dash = '—';
@@ -612,7 +620,11 @@
     else rows.push(['Timecode', cur === null ? dash : C.framesToTCString(cur, r)]);
     rows.push(['Real time', cur === null ? dash : C.realTime(cur, r)]);
     rows.push(['35mm ft+fr', cur === null ? dash : C.feet35(cur)]);
-    $('#tReads').innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+    const reads = $('#tReads');
+    reads.innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+    const room = $('#tDisplay').clientHeight - 4 - tape.offsetHeight - reads.offsetHeight - 16;
+    fit(main, 60, 24, room);
+    tape.scrollLeft = tape.scrollWidth;
   }
   function applyOpSafe(a, op, v) { try { return applyOp(a, op, v); } catch (_) { return null; } }
 

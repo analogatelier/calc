@@ -37,6 +37,14 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
   padding: max(env(safe-area-inset-top), 10px) 14px max(env(safe-area-inset-bottom), 14px);
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
 }
+/* Home-screen app on iPhone: with the see-through status bar, the normal full-screen box can come up
+   short by the status bar's height (leaving a dead strip at the bottom). 100vh is the whole screen there. */
+@media (display-mode: standalone) {
+  html, body { height: 100vh; }
+  body, #app { bottom: auto; height: 100vh; }
+  :root { --kh: clamp(44px, 8.6vh, 80px); }
+  #app.sci-open { --kh: clamp(38px, 6.4vh, 62px); }
+}
 
 /* header */
 .top { display: flex; align-items: center; justify-content: space-between; height: 44px; flex: none; }
@@ -52,13 +60,14 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
 /* display */
 .display { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 4px 4px; overflow: hidden; }
-.expr { white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; text-align: right; font-weight: 300; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.expr { flex: none; white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; text-align: right; font-weight: 300; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .expr::-webkit-scrollbar { display: none; }
-.res { white-space: nowrap; overflow: hidden; text-align: right; font-weight: 300; line-height: 1.2; color: var(--dim); min-height: 1.25em; font-variant-numeric: tabular-nums; }
+.res { flex: none; white-space: nowrap; overflow: hidden; text-align: right; font-weight: 300; line-height: 1.2; color: var(--dim); min-height: 1.2em; font-variant-numeric: tabular-nums; }
 .display.done .expr { color: var(--dim); }
 .display.done .res { color: var(--text); }
 .res.err { color: var(--err) !important; font-size: 24px !important; }
-.altrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.altrow { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.altrow.empty { min-height: 0; }
 .alt { color: var(--dim); font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; flex: 1; min-width: 0; }
 .chips { display: flex; gap: 6px; flex: none; }
 .chip { height: 26px; padding: 0 10px; border-radius: 999px; background: var(--panel); color: var(--dim); font-size: 12px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
@@ -117,7 +126,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .tc .res { font-family: var(--mono); color: var(--text); font-weight: 400; letter-spacing: -.02em; }
 .tc .expr { font-family: var(--mono); font-size: 15px; color: var(--dim); min-height: 1.2em; }
 .dz { color: var(--faint); }
-.reads { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 10px 0 6px; font-size: 14px; }
+.reads { flex: none; display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 10px 0 6px; font-size: 14px; }
 .reads dt { color: var(--dim); }
 .reads dd { margin: 0; text-align: right; font-family: var(--mono); color: #d9d9df; font-variant-numeric: tabular-nums; }
 

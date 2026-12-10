@@ -1,6 +1,6 @@
 /* Offline support: serve the app from cache instantly, refresh the cache in the background.
    Bump VERSION when shipping changes so old caches are cleaned up. */
-const VERSION = 'calc-v1';
+const VERSION = 'calc-v2';
 const ASSETS = [
   './', './index.html', './core.js', './app.js', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png',
