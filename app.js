@@ -12,7 +12,7 @@
   const ser = (x) => (x.q ? { n: String(x.n), d: String(x.d) } : { v: x.v });
   const des = (o) => ('n' in o ? { q: true, n: BigInt(o.n), d: BigInt(o.d) } : { q: false, v: o.v });
 
-  const settings = Object.assign({ mode: 'calc', deg: true, prec: 0, rate: '24', unit: 'tc', sci: false }, store.get('settings', {}));
+  const settings = Object.assign({ mode: 'calc', deg: true, prec: 0, rate: '24', unit: 'tc', sci: false, tape: false }, store.get('settings', {}));
   if (!C.rateById(settings.rate)) settings.rate = '24';
   const saveSettings = () => store.set('settings', settings);
 
@@ -91,6 +91,7 @@
       if (cs.done) fresh();
       const t = lastTok();
       if (t && t.k === 'num') {
+        if (t.tf) return false; // 3 5⁄8 is finished: add an operator first
         const i = t.parts.length - 1, s = t.parts[i];
         const full = t.parts.length === 1 ? s.replace('.', '').length >= 15 : s.length >= 6;
         if (full) return false;
@@ -104,7 +105,7 @@
       if (cs.done) fresh();
       const t = lastTok();
       if (t && t.k === 'num') {
-        if (t.parts.length > 1 || t.parts[0].includes('.')) return false;
+        if (t.tf || t.parts.length > 1 || t.parts[0].includes('.')) return false;
         t.parts[0] += '.';
         return;
       }
@@ -115,11 +116,27 @@
     frac() {
       if (cs.done) return false;
       const t = lastTok();
-      if (!t || t.k !== 'num') return false;
+      if (!t || t.k !== 'num' || t.tf) return false;
       const p = t.parts;
       if (p.length === 1 && !p[0].includes('.')) { p.push(''); return; }
       if (p.length === 2 && p[1] !== '') { t.parts = [p[0], p[1], '']; return; }
       return false;
+    },
+    // Tape-measure keys: 3 then 5⁄8 → 3 5⁄8 in one tap. Tapping another swaps the fraction.
+    tape(n, d) {
+      if (cs.done) fresh();
+      const t = lastTok();
+      if (t && t.k === 'num') {
+        const p = t.parts;
+        if (p.length === 1 && p[0].includes('.')) return false;
+        let whole = p.length === 3 || p.length === 1 || p[1] === '' ? p[0] : null; // 3, 3 ▢⁄▢, 3⁄▢ keep their 3
+        if (whole === '0') whole = null;
+        t.parts = whole === null ? [n, d] : [whole, n, d];
+        t.tf = true;
+        return;
+      }
+      timesIfNeeded();
+      cs.tokens.push({ k: 'num', parts: [n, d], neg: false, tf: true });
     },
     op(o) {
       if (cs.done) {
@@ -186,6 +203,10 @@
       }
       const t = lastTok();
       if (!t) return false;
+      if (t.k === 'num' && t.tf) { // 3 5⁄8 → 3
+        if (t.parts.length === 3) { t.parts = [t.parts[0]]; delete t.tf; } else cs.tokens.pop();
+        return;
+      }
       if (t.k === 'num') {
         const i = t.parts.length - 1;
         if (t.parts[i] === '') { t.parts.pop(); return; }
@@ -230,6 +251,7 @@
     cs.error = null;
     let r;
     if (/^\d$/.test(k)) r = actions.digit(k);
+    else if (/^\d+\/\d+$/.test(k)) r = actions.tape(...k.split('/'));
     else if (FN_KEYS[k]) r = actions.open(k);
     else switch (k) {
       case '.': r = actions.dot(); break;
@@ -249,7 +271,9 @@
       case 'ac': r = actions.clear(); break;
       case '=': r = actions.equals(); break;
       case 'fn':
-        settings.sci = !settings.sci; saveSettings(); applySci(); break;
+        settings.sci = !settings.sci; if (settings.sci) settings.tape = false; saveSettings(); applyPanels(); break;
+      case 'tape':
+        settings.tape = !settings.tape; if (settings.tape) settings.sci = false; saveSettings(); applyPanels(); break;
       case 'deg':
         settings.deg = !settings.deg; saveSettings(); break;
     }
@@ -367,15 +391,34 @@
       fit(exprEl, 56, 22, room - resEl.offsetHeight);
       exprEl.scrollLeft = exprEl.scrollWidth;
     }
+    const open = cs.done ? 0 : openCount(cs.tokens), rp = $('#rpKey');
+    if (open > 0) rp.dataset.open = open; else delete rp.dataset.open;
     $('#degKey').textContent = settings.deg ? 'DEG' : 'RAD';
     renderMemory();
   }
 
-  function applySci() {
-    app.classList.toggle('sci-open', settings.sci);
+  // Only one extra panel at a time: f(x) or the tape fractions.
+  function applyPanels() {
+    if (settings.sci && settings.tape) settings.tape = false;
+    app.classList.toggle('panel-open', settings.sci || settings.tape);
     $('#sci').hidden = !settings.sci;
+    $('#tape').hidden = !settings.tape;
     $('#fnKey').classList.toggle('on', settings.sci);
+    $('#tapeKey').classList.toggle('on', settings.tape);
   }
+
+  // Tape fractions in the order they sit on a tape: 1⁄16 … 15⁄16, then a b⁄c for anything else.
+  (function buildTape() {
+    let h = '';
+    for (let i = 1; i < 16; i++) {
+      let n = i, d = 16;
+      while (n % 2 === 0) { n /= 2; d /= 2; }
+      const tick = d <= 4 ? ' big' : d === 8 ? ' mid' : '';
+      h += `<button class="k${tick}" data-k="${n}/${d}" aria-label="${n}/${d}"><span class="tf"><sup>${n}</sup>⁄<sub>${d}</sub></span></button>`;
+    }
+    h += '<button class="k abc" data-k="frac" aria-label="Type any fraction"><span class="ab">a<sup>b</sup>⁄<sub>c</sub></span></button>';
+    $('#tape').innerHTML = h;
+  })();
 
   $('#fdChip').addEventListener('click', () => {
     const v = cs.done ? cs.result : preview();
@@ -764,6 +807,7 @@
   document.addEventListener('pointercancel', release);
   bindPad($('#cPad'), calcKey);
   bindPad($('#sci'), calcKey);
+  bindPad($('#tape'), calcKey);
   bindPad($('#tPad'), tcKey);
 
   // Hardware keyboard (iPad / Mac).
@@ -825,7 +869,7 @@
 
   /* ---------- start ---------- */
   loadSession();
-  applySci();
+  applyPanels();
   setMode(settings.mode);
   if (settings.mode === 'calc') renderTC(); else renderCalc(); // fill the hidden view too
 
