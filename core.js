@@ -242,6 +242,33 @@
   }
   const hasFraction = (tokens) => tokens.some((t) => (t.k === 'num' && t.parts.length > 1) || (t.k === 'val' && t.frac));
 
+  /* ---------- invoices ----------
+     Whole cents and basis points (1.9% = 190), so there is no float rounding. */
+  const FEES = [
+    { id: 'venmo', label: 'Venmo', rate: '1.9% + $0.10', bp: 190, flat: 10 },
+    { id: 'ach', label: 'ACH', rate: '1%', bp: 100, flat: 0 },
+    { id: 'tax', label: 'Sales tax', rate: '10.25%', bp: 1025, flat: 0, tax: true }, // Los Angeles County, from Oct 1, 2026
+  ];
+  const feeById = (id) => FEES.find((f) => f.id === id);
+  const pctOf = (cents, bp) => Math.floor((cents * bp + 5000) / 10000); // half a cent rounds up
+  const feeOn = (cents, f) => pctOf(cents, f.bp) + f.flat;
+  // Smallest amount to charge so that `net` is left after the fee.
+  function grossFor(net, f) {
+    let g = Math.ceil(((net + f.flat) * 10000) / (10000 - f.bp));
+    while (g - 1 - feeOn(g - 1, f) >= net) g--;
+    while (g - feeOn(g, f) < net) g++;
+    return g;
+  }
+  const beforeTax = (total, bp) => Math.round((total * 10000) / (10000 + bp));
+  function moneyToCents(s) {
+    const [i, d = ''] = s.split('.');
+    return parseInt(i || '0', 10) * 100 + parseInt(d.padEnd(2, '0'), 10);
+  }
+  function fmtMoney(cents) {
+    const a = Math.abs(cents);
+    return (cents < 0 ? '−' : '') + '$' + group(String(Math.floor(a / 100))) + '.' + String(a % 100).padStart(2, '0');
+  }
+
   /* ---------- formatting ---------- */
   const group = (s) => s.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const NF_SIG = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 12 });
@@ -394,6 +421,7 @@
   const api = {
     CalcError, Q, F, ZERO, ONE, add, sub, mul, div, neg, pow, sqrt, toNum, isInt, isZero, sign,
     evaluate, trimTrailing, hasFraction, fmtDec, toFrac, fracText, group,
+    FEES, feeById, pctOf, feeOn, grossFor, beforeTax, moneyToCents, fmtMoney,
     RATES, rateById, digitsToTC, tcToFrames, framesToTC, formatTC, framesToTCString, framesToDigits, realTime, feet35,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

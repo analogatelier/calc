@@ -12,8 +12,9 @@
   const ser = (x) => (x.q ? { n: String(x.n), d: String(x.d) } : { v: x.v });
   const des = (o) => ('n' in o ? { q: true, n: BigInt(o.n), d: BigInt(o.d) } : { q: false, v: o.v });
 
-  const settings = Object.assign({ mode: 'calc', deg: true, prec: 0, rate: '24', unit: 'tc', sci: false, tape: false }, store.get('settings', {}));
+  const settings = Object.assign({ mode: 'calc', deg: true, prec: 0, rate: '24', unit: 'tc', fee: 'venmo', sci: false, tape: false }, store.get('settings', {}));
   if (!C.rateById(settings.rate)) settings.rate = '24';
+  if (!C.feeById(settings.fee)) settings.fee = 'venmo';
   const saveSettings = () => store.set('settings', settings);
 
   let history = store.get('history', []);
@@ -42,6 +43,7 @@
     el.classList.remove('shake');
     void el.offsetWidth;
     el.classList.add('shake');
+    setTimeout(() => el.classList.remove('shake'), 260); // left on, it replays on every tab switch
   }
   // Shrink text to fit its box: one measurement, no loops.
   // `room` (px) also caps the size by the height left over in the display.
@@ -707,6 +709,76 @@
   });
 
   /* =====================================================================
+     Invoice: Venmo fee, ACH fee, sales tax
+     ===================================================================== */
+  const inv = { entry: '', done: false };
+
+  function invKey(k) {
+    if (invAction(k) === false) shake($('#iDisplay'));
+    renderInv();
+    saveSoon();
+  }
+  function invAction(k) {
+    if (/^\d+$/.test(k) || k === '.') {
+      if (inv.done) { inv.entry = ''; inv.done = false; }
+      let e = inv.entry + k;
+      if (k === '.') { if (inv.entry.includes('.')) return false; if (!inv.entry) e = '0.'; }
+      else e = e.replace(/^0+(?=\d)/, '');
+      const [i, d = ''] = e.split('.');
+      if (i.length > 7 || d.length > 2) return false;
+      inv.entry = e;
+      return;
+    }
+    switch (k) {
+      case 'ac': inv.entry = ''; inv.done = false; return;
+      case 'back':
+        if (!inv.entry) return false;
+        inv.entry = inv.entry.slice(0, -1); inv.done = false;
+        return;
+      case '=': { // results are already live; = files them in the history
+        const cents = C.moneyToCents(inv.entry), f = C.feeById(settings.fee);
+        if (inv.done || !cents) return false;
+        inv.done = true;
+        addHistory({ m: 'i', k: f.id, a: cents, bp: f.bp, fl: f.flat, t: Date.now() });
+        toast('Saved to history');
+      }
+    }
+  }
+
+  function renderInv() {
+    const f = C.feeById(settings.fee), $$ = C.fmtMoney;
+    document.querySelectorAll('#feeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.fee === f.id));
+    const main = $('#iMain'), reads = $('#iReads');
+    const a = inv.entry ? C.moneyToCents(inv.entry) : 0;
+    main.innerHTML = inv.done ? $$(a) : inv.entry ? '$' + groupTyped(inv.entry) : '<span class="dz">$0</span>';
+
+    const row = (label, cents, cls = '') => `<div class="ir ${cls}"><span>${label}</span><b>${a ? $$(cents()) : '—'}</b></div>`;
+    const note = (s) => `<div class="inote">${s}</div>`;
+    const amt = a ? $$(a) : 'amount';
+    if (f.tax) {
+      const pre = C.beforeTax(a, f.bp);
+      reads.innerHTML = row('Sales tax', () => C.feeOn(a, f)) + row('Total with tax', () => a + C.feeOn(a, f), 'big')
+        + note(`If the ${amt} already includes tax`) + row('Price before tax', () => pre) + row('Tax inside it', () => a - pre);
+    } else {
+      const g = a ? C.grossFor(a, f) : 0;
+      reads.innerHTML = row(f.label + ' fee', () => C.feeOn(a, f)) + row('You receive', () => a - C.feeOn(a, f), 'big')
+        + note(`To keep the full ${amt}`) + row('Invoice this instead', () => g) + row('Fee on that', () => C.feeOn(g, f));
+    }
+    fit(main, 64, 28, $('#iDisplay').clientHeight - 4 - reads.offsetHeight);
+  }
+
+  $('#feeSeg').innerHTML = C.FEES.map((f) => `<button data-fee="${f.id}"><b>${f.label}</b><small>${f.rate}</small></button>`).join('');
+  $('#feeSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-fee]');
+    if (!b || b.dataset.fee === settings.fee) return;
+    settings.fee = b.dataset.fee;
+    inv.done = false; // same amount, new sum: = can save this one too
+    saveSettings();
+    renderInv();
+    saveSoon();
+  });
+
+  /* =====================================================================
      History
      ===================================================================== */
   const sheet = $('#histSheet');
@@ -728,6 +800,14 @@
           <div class="h-top"><span class="h-tag tc">${r.label}</span><span class="h-expr"><span>${escapeHTML(h.e)} =</span></span></div>
           <span class="h-res"><span class="mono">${C.framesToTCString(h.fr, r)}</span></span>
           <span class="h-sub">${fmtFrames(h.fr)} fr · ${fmtTime(h.t)}</span></button></li>`;
+      }
+      if (h.m === 'i') {
+        const f = { ...(C.feeById(h.k) || C.FEES[0]), bp: h.bp, flat: h.fl }; // the rate it was worked out with
+        const fee = C.feeOn(h.a, f);
+        return `<li><button class="hitem" data-i="${i}">
+          <div class="h-top"><span class="h-tag inv">${f.label}</span><span class="h-expr"><span>${C.fmtMoney(h.a)}</span></span></div>
+          <span class="h-res">${C.fmtMoney(f.tax ? h.a + fee : h.a - fee)}</span>
+          <span class="h-sub">${f.tax ? 'tax' : 'fee'} ${C.fmtMoney(fee)} · ${fmtTime(h.t)}</span></button></li>`;
       }
       const v = { x: des(h.x), frac: h.f };
       const fr = h.f && !C.isInt(v.x) ? C.toFrac(v.x, settings.prec) : null;
@@ -762,6 +842,11 @@
       tReset();
       ts.result = h.fr; ts.done = true; ts.tape = h.e + ' =';
       renderTC();
+    } else if (h.m === 'i') {
+      if (C.feeById(h.k)) settings.fee = h.k;
+      inv.entry = h.a % 100 ? (h.a / 100).toFixed(2) : String(h.a / 100);
+      inv.done = true;
+      setMode('inv');
     } else {
       setMode('calc');
       const v = { x: des(h.x), frac: h.f };
@@ -777,12 +862,14 @@
   /* =====================================================================
      Mode, keys, keyboard, session
      ===================================================================== */
+  const RENDER = { calc: renderCalc, tc: renderTC, inv: renderInv };
   function setMode(m) {
+    if (!RENDER[m]) m = 'calc';
     settings.mode = m;
     app.dataset.mode = m;
     document.querySelectorAll('#modeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
     saveSettings();
-    if (m === 'calc') renderCalc(); else renderTC();
+    RENDER[m]();
   }
   $('#modeSeg').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-mode]');
@@ -809,6 +896,7 @@
   bindPad($('#sci'), calcKey);
   bindPad($('#tape'), calcKey);
   bindPad($('#tPad'), tcKey);
+  bindPad($('#iPad'), invKey);
 
   // Hardware keyboard (iPad / Mac).
   const KEYMAP = { '*': '×', x: '×', '/': '÷', '-': '−', '+': '+', Enter: '=', '=': '=', Backspace: 'back', Escape: 'ac', Delete: 'ac', '.': '.', ',': '.', '(': '(', ')': ')', '%': 'pct', '^': '^', f: 'frac', '_': 'frac' };
@@ -819,11 +907,11 @@
     const k = /^\d$/.test(e.key) ? e.key : KEYMAP[e.key];
     if (!k) return;
     e.preventDefault();
-    const pad = settings.mode === 'calc' ? $('#cPad') : $('#tPad');
+    const pad = $({ calc: '#cPad', tc: '#tPad', inv: '#iPad' }[settings.mode]);
     const b = pad.querySelector(`[data-k="${CSS.escape(k)}"]`);
     if (b) { b.classList.add('down'); setTimeout(() => b.classList.remove('down'), 90); }
     if (settings.mode === 'calc') calcKey(k);
-    else if (b) tcKey(k);
+    else if (b) (settings.mode === 'tc' ? tcKey : invKey)(k);
   });
 
   // Remember what was on screen, so reopening the app picks up where you left off.
@@ -842,6 +930,7 @@
         prev: cs.prev && cs.prev.map(serTok),
       },
       t: { entry: ts.entry, acc: ts.acc, op: ts.op, tape: ts.tape, done: ts.done, result: ts.result },
+      i: inv,
     });
   }
   function loadSession() {
@@ -856,6 +945,7 @@
       cs.result = c.result ? { x: des(c.result.x), frac: !!c.result.f } : null;
       cs.prev = c.prev ? c.prev.map(desTok) : null;
       Object.assign(ts, s.t || {});
+      Object.assign(inv, s.i || {});
     } catch (_) {
       fresh(); tReset();
     }
@@ -865,7 +955,7 @@
   // Pinch-zoom guard for older iOS.
   document.addEventListener('gesturestart', (e) => e.preventDefault());
 
-  window.addEventListener('resize', () => { if (settings.mode === 'calc') renderCalc(); else renderTC(); });
+  window.addEventListener('resize', () => RENDER[settings.mode]());
 
   /* ---------- start ---------- */
   loadSession();

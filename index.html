@@ -25,6 +25,7 @@
   color-scheme: dark;
 }
 #app[data-mode="tc"] { --accent: #45dcc6; --ink: #022520; --soft: rgba(69,220,198,.14); --soft-hi: rgba(69,220,198,.32); }
+#app[data-mode="inv"] { --accent: #86b6ff; --ink: #06182e; --soft: rgba(134,182,255,.15); --soft-hi: rgba(134,182,255,.34); }
 #app.panel-open { --kh: clamp(38px, 6.4dvh, 62px); }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -56,7 +57,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .iconbtn svg { width: 24px; height: 24px; }
 
 .view { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-#app[data-mode="calc"] #tcView, #app[data-mode="tc"] #calcView { display: none; }
+#app:not([data-mode="calc"]) #calcView, #app:not([data-mode="tc"]) #tcView, #app:not([data-mode="inv"]) #invView { display: none; }
 
 /* display */
 .display { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 0 4px 4px; overflow: hidden; }
@@ -148,6 +149,21 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .reads dt { color: var(--dim); }
 .reads dd { margin: 0; text-align: right; font-family: var(--mono); color: #d9d9df; font-variant-numeric: tabular-nums; }
 
+/* invoice */
+.feeseg { display: grid; grid-template-columns: 1.15fr .8fr 1.05fr; gap: 3px; background: var(--panel); border-radius: 14px; padding: 3px; margin: 4px 0 2px; flex: none; }
+.feeseg button { height: 46px; border-radius: 11px; color: var(--dim); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.feeseg b { font-size: 15px; font-weight: 600; }
+.feeseg small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.feeseg button.on { background: var(--fn); color: var(--text); }
+.feeseg button.on small { color: var(--accent); }
+.inv .res { color: var(--text); }
+.ireads { flex: none; padding: 4px 0 12px; font-variant-numeric: tabular-nums; }
+.ir { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 16px; line-height: 1.6; color: var(--dim); }
+.ir b { font-weight: 500; color: #d9d9df; }
+.ir.big { font-size: 20px; color: var(--text); }
+.ir.big b { font-weight: 600; color: var(--accent); }
+.inote { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; font-size: 13px; color: var(--dim); }
+
 /* sheets */
 .sheet { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; max-width: 480px; margin: 0 auto;
   padding-top: max(env(safe-area-inset-top), 10px); transform: translateY(100%); visibility: hidden;
@@ -166,6 +182,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .h-expr > span { direction: ltr; unicode-bidi: isolate; }
 .h-tag { flex: none; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: var(--panel); color: var(--dim); align-self: center; }
 .h-tag.tc { color: #45dcc6; }
+.h-tag.inv { color: #86b6ff; }
 .h-res { display: block; font-size: 28px; font-weight: 300; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .h-res .mono { font-family: var(--mono); font-size: .8em; }
 .h-sub { color: var(--dim); font-size: 13px; font-family: var(--mono); }
@@ -194,6 +211,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
     <div class="seg" id="modeSeg" role="tablist">
       <button data-mode="calc" class="on" role="tab">Calc</button>
       <button data-mode="tc" role="tab">Timecode</button>
+      <button data-mode="inv" role="tab">Invoice</button>
     </div>
     <button class="iconbtn" id="histBtn" aria-label="History">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4.5h4.5"/><path d="M12 7.5V12l3 2"/></svg>
@@ -318,6 +336,35 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 
       <button class="k wide" data-k="0">0</button>
       <button class="k" data-k="00">00</button>
+    </div>
+  </section>
+
+  <!-- ===== Invoice ===== -->
+  <section class="view" id="invView">
+    <div class="feeseg" id="feeSeg"></div>
+    <div class="display inv" id="iDisplay">
+      <div class="res" id="iMain"></div>
+      <div class="ireads" id="iReads"></div>
+    </div>
+    <div class="pad" id="iPad">
+      <button class="k" data-k="7">7</button>
+      <button class="k" data-k="8">8</button>
+      <button class="k" data-k="9">9</button>
+      <button class="k fn" data-k="back" aria-label="Backspace"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M9 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6-7z"/><path d="m11.5 9.5 5 5m0-5-5 5"/></svg></button>
+
+      <button class="k" data-k="4">4</button>
+      <button class="k" data-k="5">5</button>
+      <button class="k" data-k="6">6</button>
+      <button class="k fn" data-k="ac">AC</button>
+
+      <button class="k" data-k="1">1</button>
+      <button class="k" data-k="2">2</button>
+      <button class="k" data-k="3">3</button>
+      <button class="k eq" data-k="=" aria-label="Save to history">=</button>
+
+      <button class="k" data-k="00">00</button>
+      <button class="k" data-k="0">0</button>
+      <button class="k" data-k=".">.</button>
     </div>
   </section>
 </div>
