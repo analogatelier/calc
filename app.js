@@ -994,7 +994,23 @@
   setMode(settings.mode);
   if (settings.mode === 'calc') renderTC(); else renderCalc(); // fill the hidden view too
 
+  // The app opens from its saved copy while any new version downloads behind it. Switch to the new one
+  // right away if nothing has been tapped yet; otherwise wait until the app is next brought back up.
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const sw = navigator.serviceWorker;
+    let reg = null, installed = !!sw.controller, touched = false, updateReady = false;
+    const showUpdate = () => { saveSession(); location.reload(); };
+    for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, () => { touched = true; }, true);
+    sw.addEventListener('controllerchange', () => {
+      if (!installed) { installed = true; return; } // first visit: already the latest
+      if (touched) updateReady = true; else showUpdate();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (updateReady) { showUpdate(); return; }
+      touched = false;
+      if (reg) reg.update().catch(() => {});
+    });
+    sw.register('sw.js').then((r) => { reg = r; }).catch(() => {});
   }
 })();
