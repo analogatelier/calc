@@ -711,7 +711,9 @@
   /* =====================================================================
      Invoice: Venmo fee, ACH fee, sales tax
      ===================================================================== */
-  const inv = { entry: '', done: false };
+  const inv = { toks: [], done: false }; // toks: the sum as typed, e.g. ['2', '×', '85', '+', '40']
+  const INV_OPS = new Set(['+', '−', '×', '÷']);
+  const centsText = (c) => (c % 100 ? (c / 100).toFixed(2) : String(c / 100));
 
   function invKey(k) {
     if (invAction(k) === false) shake($('#iDisplay'));
@@ -719,52 +721,79 @@
     saveSoon();
   }
   function invAction(k) {
+    const t = inv.toks;
     if (/^\d+$/.test(k) || k === '.') {
-      if (inv.done) { inv.entry = ''; inv.done = false; }
-      let e = inv.entry + k;
-      if (k === '.') { if (inv.entry.includes('.')) return false; if (!inv.entry) e = '0.'; }
+      if (inv.done) { t.length = 0; inv.done = false; }
+      const starting = !t.length || INV_OPS.has(t[t.length - 1]);
+      const cur = starting ? '' : t[t.length - 1];
+      let e = cur + k;
+      if (k === '.') { if (cur.includes('.')) return false; if (!cur) e = '0.'; }
       else e = e.replace(/^0+(?=\d)/, '');
       const [i, d = ''] = e.split('.');
-      if (i.length > 7 || d.length > 2) return false;
-      inv.entry = e;
+      if (i.length > 7 || d.length > 3) return false; // 3 places, for hours like 1.375
+      if (starting) t.push(e); else t[t.length - 1] = e;
+      return;
+    }
+    if (INV_OPS.has(k)) {
+      if (!t.length) return false;
+      if (inv.done) { inv.toks = [centsText(C.sumCents(t)), k]; inv.done = false; return; } // carry on from the total
+      if (INV_OPS.has(t[t.length - 1])) t[t.length - 1] = k; else t.push(k);
       return;
     }
     switch (k) {
-      case 'ac': inv.entry = ''; inv.done = false; return;
-      case 'back':
-        if (!inv.entry) return false;
-        inv.entry = inv.entry.slice(0, -1); inv.done = false;
+      case 'ac': inv.toks = []; inv.done = false; return;
+      case 'back': {
+        if (!t.length) return false;
+        const reopen = inv.done && t.length > 1; // after =, first bring the sum back to edit it
+        inv.done = false;
+        if (reopen) return;
+        const last = t.pop();
+        if (!INV_OPS.has(last) && last.length > 1) t.push(last.slice(0, -1));
         return;
+      }
       case '=': { // results are already live; = files them in the history
-        const cents = C.moneyToCents(inv.entry), f = C.feeById(settings.fee);
-        if (inv.done || !cents) return false;
+        if (inv.done) return false;
+        let cents;
+        try { cents = C.sumCents(t); } catch (e) { toast(e.message); return false; }
+        if (!(cents > 0)) return false;
+        if (INV_OPS.has(t[t.length - 1])) t.pop();
         inv.done = true;
-        addHistory({ m: 'i', k: f.id, a: cents, bp: f.bp, fl: f.flat, t: Date.now() });
+        const f = C.feeById(settings.fee);
+        addHistory({ m: 'i', k: f.id, a: cents, bp: f.bp, fl: f.flat, e: t.slice(), t: Date.now() });
         toast('Saved to history');
       }
     }
   }
+  const sumHTML = (toks) => toks.map((s) => (INV_OPS.has(s) ? `<span class="o">${s}</span>` : groupTyped(s))).join('');
 
   function renderInv() {
     const f = C.feeById(settings.fee), $$ = C.fmtMoney;
     document.querySelectorAll('#feeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.fee === f.id));
-    const main = $('#iMain'), reads = $('#iReads');
-    const a = inv.entry ? C.moneyToCents(inv.entry) : 0;
-    main.innerHTML = inv.done ? $$(a) : inv.entry ? '$' + groupTyped(inv.entry) : '<span class="dz">$0</span>';
+    const disp = $('#iDisplay'), expr = $('#iExpr'), main = $('#iMain'), reads = $('#iReads');
+    const isSum = inv.toks.length > 1;
+    let total = null, bad = false;
+    try { total = C.sumCents(inv.toks); } catch (_) { bad = true; } // e.g. ÷ 0 while still typing 0.5
+    const a = total > 0 ? total : 0; // no fee to show on nothing or less
 
-    const row = (label, cents, cls = '') => `<div class="ir ${cls}"><span>${label}</span><b>${a ? $$(cents()) : '—'}</b></div>`;
-    const note = (s) => `<div class="inote">${s}</div>`;
-    const amt = a ? $$(a) : 'amount';
+    disp.classList.toggle('done', inv.done);
+    expr.innerHTML = isSum ? sumHTML(inv.toks) + (inv.done ? ' =' : '') : '';
+    main.innerHTML = bad ? '<span class="dz">—</span>'
+      : total === null ? '<span class="dz">$0</span>'
+        : isSum || inv.done ? $$(total) : '$' + groupTyped(inv.toks[0]);
+
+    // One line for the reverse question, so the amount and the sum keep their room.
+    const row = (label, value, cls = '') => `<div class="ir ${cls}"><span>${label}</span><b>${a ? value : '—'}</b></div>`;
+    const amt = a ? $$(a) : 'it all', fee = C.feeOn(a, f);
     if (f.tax) {
       const pre = C.beforeTax(a, f.bp);
-      reads.innerHTML = row('Sales tax', () => C.feeOn(a, f)) + row('Total with tax', () => a + C.feeOn(a, f), 'big')
-        + note(`If the ${amt} already includes tax`) + row('Price before tax', () => pre) + row('Tax inside it', () => a - pre);
+      reads.innerHTML = row('Sales tax', $$(fee)) + row('Total with tax', $$(a + fee), 'big')
+        + row('If tax is included', `${$$(pre)} + ${$$(a - pre)}`, 'alt2');
     } else {
-      const g = a ? C.grossFor(a, f) : 0;
-      reads.innerHTML = row(f.label + ' fee', () => C.feeOn(a, f)) + row('You receive', () => a - C.feeOn(a, f), 'big')
-        + note(`To keep the full ${amt}`) + row('Invoice this instead', () => g) + row('Fee on that', () => C.feeOn(g, f));
+      reads.innerHTML = row(f.label + ' fee', $$(fee)) + row('You receive', $$(a - fee), 'big')
+        + row(`To keep ${amt}, invoice`, $$(a ? C.grossFor(a, f) : 0), 'alt2');
     }
-    fit(main, 64, 28, $('#iDisplay').clientHeight - 4 - reads.offsetHeight);
+    fit(main, 64, 26, disp.clientHeight - 4 - reads.offsetHeight - expr.offsetHeight);
+    expr.scrollLeft = expr.scrollWidth;
   }
 
   $('#feeSeg').innerHTML = C.FEES.map((f) => `<button data-fee="${f.id}"><b>${f.label}</b><small>${f.rate}</small></button>`).join('');
@@ -805,7 +834,7 @@
         const f = { ...(C.feeById(h.k) || C.FEES[0]), bp: h.bp, flat: h.fl }; // the rate it was worked out with
         const fee = C.feeOn(h.a, f);
         return `<li><button class="hitem" data-i="${i}">
-          <div class="h-top"><span class="h-tag inv">${f.label}</span><span class="h-expr"><span>${C.fmtMoney(h.a)}</span></span></div>
+          <div class="h-top"><span class="h-tag inv">${f.label}</span><span class="h-expr"><span>${h.e && h.e.length > 1 ? sumHTML(h.e) + ' = ' : ''}${C.fmtMoney(h.a)}</span></span></div>
           <span class="h-res">${C.fmtMoney(f.tax ? h.a + fee : h.a - fee)}</span>
           <span class="h-sub">${f.tax ? 'tax' : 'fee'} ${C.fmtMoney(fee)} · ${fmtTime(h.t)}</span></button></li>`;
       }
@@ -844,7 +873,7 @@
       renderTC();
     } else if (h.m === 'i') {
       if (C.feeById(h.k)) settings.fee = h.k;
-      inv.entry = h.a % 100 ? (h.a / 100).toFixed(2) : String(h.a / 100);
+      inv.toks = h.e ? h.e.slice() : [centsText(h.a)];
       inv.done = true;
       setMode('inv');
     } else {
@@ -945,7 +974,9 @@
       cs.result = c.result ? { x: des(c.result.x), frac: !!c.result.f } : null;
       cs.prev = c.prev ? c.prev.map(desTok) : null;
       Object.assign(ts, s.t || {});
-      Object.assign(inv, s.i || {});
+      const i = s.i || {};
+      inv.toks = Array.isArray(i.toks) ? i.toks : i.entry ? [i.entry] : []; // entry: saved before the tab could do sums
+      inv.done = !!i.done && inv.toks.length > 0;
     } catch (_) {
       fresh(); tReset();
     }

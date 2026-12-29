@@ -260,9 +260,14 @@
     return g;
   }
   const beforeTax = (total, bp) => Math.round((total * 10000) / (10000 + bp));
-  function moneyToCents(s) {
-    const [i, d = ''] = s.split('.');
-    return parseInt(i || '0', 10) * 100 + parseInt(d.padEnd(2, '0'), 10);
+  // A typed sum like ['2', '×', '85', '+', '40'] in whole cents (half a cent rounds up); null if it is empty.
+  function sumCents(typed) {
+    const toks = trimTrailing(typed.map((s) => ('+−×÷'.includes(s) ? { k: 'op', v: s } : { k: 'num', parts: [s], neg: false })));
+    if (!toks.length) return null;
+    const x = mul(evaluate(toks), Q(100n));
+    const c = x.q ? Number((2n * babs(x.n) + x.d) / (2n * x.d)) : Math.round(Math.abs(x.v));
+    if (c > 1e11) throw new CalcError('Too large'); // $1 billion: keeps the fee math exact
+    return sign(x) < 0 && c ? -c : c;
   }
   function fmtMoney(cents) {
     const a = Math.abs(cents);
@@ -421,7 +426,7 @@
   const api = {
     CalcError, Q, F, ZERO, ONE, add, sub, mul, div, neg, pow, sqrt, toNum, isInt, isZero, sign,
     evaluate, trimTrailing, hasFraction, fmtDec, toFrac, fracText, group,
-    FEES, feeById, pctOf, feeOn, grossFor, beforeTax, moneyToCents, fmtMoney,
+    FEES, feeById, pctOf, feeOn, grossFor, beforeTax, sumCents, fmtMoney,
     RATES, rateById, digitsToTC, tcToFrames, framesToTC, formatTC, framesToTCString, framesToDigits, realTime, feet35,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
