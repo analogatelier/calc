@@ -45,13 +45,39 @@
     el.classList.add('shake');
     setTimeout(() => el.classList.remove('shake'), 260); // left on, it replays on every tab switch
   }
-  // Shrink text to fit its box: one measurement, no loops.
+  /* ---------- tap a result to copy it ---------- */
+  const COPY_ICON = '<svg class="cp" role="img" aria-label="Copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11.5" height="11.5" rx="2.5"/><path d="M5.5 15H5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 5 3.5h8.5A1.5 1.5 0 0 1 15 5v.5"/></svg>';
+  const copyAttr = (text) => `data-copy="${C.forCopy(text)}"`;
+  // Call after filling `el`: a tap on it copies `text`. Null means there is nothing to copy.
+  function setCopy(el, text) {
+    if (!text) { delete el.dataset.copy; return; }
+    el.dataset.copy = C.forCopy(text);
+    el.insertAdjacentHTML('afterbegin', COPY_ICON);
+  }
+  async function copyTapped(e) {
+    const el = e.target.closest('[data-copy]');
+    if (!el) return;
+    const text = el.dataset.copy;
+    try { await navigator.clipboard.writeText(text); } catch (_) { toast('Couldn’t copy'); return; }
+    el.classList.add('copied');
+    setTimeout(() => el.classList.remove('copied'), 400);
+    toast('Copied ' + text);
+  }
+  app.addEventListener('click', copyTapped);
+  $('#histSheet').addEventListener('click', copyTapped);
+
+  // Shrink text to fit its box. Measured twice at most: letters get a touch wider for their size as they shrink.
   // `room` (px) also caps the size by the height left over in the display.
   function fit(el, max, min, room) {
     if (room !== undefined) max = Math.max(min, Math.min(max, Math.floor(room / 1.22)));
     el.style.fontSize = max + 'px';
-    const w = el.clientWidth, sw = el.scrollWidth;
-    if (sw > w + 1) el.style.fontSize = Math.max(min, Math.floor((max * w) / sw)) + 'px';
+    const icon = el.querySelector('.cp') ? 26 : 0; // the copy icon and its gap don't shrink with the text
+    for (let size = max, i = 0; i < 2 && size > min; i++) {
+      const w = el.clientWidth, sw = el.scrollWidth;
+      if (sw <= w + 1) return;
+      size = Math.max(min, Math.floor((size * (w - icon)) / (sw - icon)));
+      el.style.fontSize = size + 'px';
+    }
   }
 
   const fracHTML = (fr) => {
@@ -338,14 +364,14 @@
     try { return { x: C.evaluate(toks, { deg: settings.deg }), frac: C.hasFraction(toks) }; } catch (_) { return null; }
   }
 
-  // How to show a value: main line, secondary line, and which chips apply.
+  // How to show a value: main line, secondary line, what each one copies, and which chips apply.
   function present(v) {
     const dec = C.fmtDec(v.x);
-    if (C.isInt(v.x)) return { main: dec, alt: '', chips: false };
+    if (C.isInt(v.x)) return { main: dec, copy: dec, alt: '', chips: false };
     const fr = C.toFrac(v.x, settings.prec);
     const wantFrac = cs.view ? cs.view === 'frac' : v.frac;
-    if (wantFrac && fr) return { main: fracHTML(fr), alt: '= ' + dec, chips: true, isFrac: true };
-    return { main: dec, alt: v.frac && fr ? fracHTML(fr) : '', chips: true, isFrac: false };
+    if (wantFrac && fr) return { main: fracHTML(fr), copy: C.fracText(fr), alt: '= ' + dec, altCopy: dec, chips: true, isFrac: true };
+    return { main: dec, copy: dec, alt: v.frac && fr ? fracHTML(fr) : '', altCopy: v.frac && fr ? C.fracText(fr) : '', chips: true, isFrac: false };
   }
 
   const PRECS = [0, 2, 4, 8, 16, 32, 64];
@@ -374,6 +400,9 @@
         altEl.innerHTML = p ? p.alt : '';
       }
     }
+
+    setCopy(resEl, p && p.copy);
+    setCopy(altEl, p && p.altCopy);
 
     const showChips = !!(p && p.chips);
     fd.hidden = !showChips;
@@ -658,6 +687,9 @@
     }
     if (ts.error) { main.textContent = ts.error; main.classList.add('err'); }
     else { main.innerHTML = mainHTML; main.classList.remove('err'); }
+    // While typing “× 3” the big number is the 3, not a result.
+    const shown = ts.done || (ts.entry !== '' && !isMul()) || (ts.acc !== null && !ts.op);
+    setCopy(main, !ts.error && shown && cur !== null ? fmtMain(cur) : null);
 
     const rows = [];
     const dash = '—';
@@ -666,7 +698,8 @@
     rows.push(['Real time', cur === null ? dash : C.realTime(cur, r)]);
     rows.push(['35mm ft+fr', cur === null ? dash : C.feet35(cur)]);
     const reads = $('#tReads');
-    reads.innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+    reads.innerHTML = rows.map(([a, b]) => (b === dash ? `<dt>${a}</dt><dd>${b}</dd>`
+      : `<dt ${copyAttr(b)}>${a}</dt><dd ${copyAttr(b)}>${COPY_ICON}${b}</dd>`)).join('');
     const room = $('#tDisplay').clientHeight - 4 - tape.offsetHeight - reads.offsetHeight - 16;
     fit(main, 60, 24, room);
     tape.scrollLeft = tape.scrollWidth;
@@ -780,14 +813,17 @@
     main.innerHTML = bad ? '<span class="dz">—</span>'
       : total === null ? '<span class="dz">$0</span>'
         : isSum || inv.done ? $$(total) : '$' + groupTyped(inv.toks[0]);
+    setCopy(main, total === null ? null : $$(total));
 
     // One line for the reverse question, so the amount and the sum keep their room.
-    const row = (label, value, cls = '') => `<div class="ir ${cls}"><span>${label}</span><b>${a ? value : '—'}</b></div>`;
+    const row = (label, value, cls = '', copy = value) => (a
+      ? `<div class="ir ${cls}" ${copyAttr(copy)}><span>${label}</span><b>${COPY_ICON}${value}</b></div>`
+      : `<div class="ir ${cls}"><span>${label}</span><b>—</b></div>`);
     const amt = a ? $$(a) : 'it all', fee = C.feeOn(a, f);
     if (f.tax) {
       const pre = C.beforeTax(a, f.bp);
       reads.innerHTML = row('Sales tax', $$(fee)) + row('Total with tax', $$(a + fee), 'big')
-        + row('If tax is included', `${$$(pre)} + ${$$(a - pre)}`, 'alt2');
+        + row('If tax is included', `${$$(pre)} + <span ${copyAttr($$(a - pre))}>${$$(a - pre)}</span>`, 'alt2', $$(pre));
     } else {
       reads.innerHTML = row(f.label + ' fee', $$(fee)) + row('You receive', $$(a - fee), 'big')
         + row(`To keep ${amt}, invoice`, $$(a ? C.grossFor(a, f) : 0), 'alt2');
@@ -822,28 +858,29 @@
       list.innerHTML = '<li class="empty-note">No calculations yet.<br>Your last 50 will show up here.</li>';
       return;
     }
+    const copyBtn = (text) => `<button class="hcopy" ${copyAttr(text)}>${COPY_ICON}</button>`;
     list.innerHTML = history.map((h, i) => {
       if (h.m === 't') {
         const r = C.rateById(h.r) || rate();
         return `<li><button class="hitem" data-i="${i}">
           <div class="h-top"><span class="h-tag tc">${r.label}</span><span class="h-expr"><span>${escapeHTML(h.e)} =</span></span></div>
           <span class="h-res"><span class="mono">${C.framesToTCString(h.fr, r)}</span></span>
-          <span class="h-sub">${fmtFrames(h.fr)} fr · ${fmtTime(h.t)}</span></button></li>`;
+          <span class="h-sub">${fmtFrames(h.fr)} fr · ${fmtTime(h.t)}</span></button>${copyBtn(C.framesToTCString(h.fr, r))}</li>`;
       }
       if (h.m === 'i') {
         const f = { ...(C.feeById(h.k) || C.FEES[0]), bp: h.bp, flat: h.fl }; // the rate it was worked out with
-        const fee = C.feeOn(h.a, f);
+        const fee = C.feeOn(h.a, f), res = C.fmtMoney(f.tax ? h.a + fee : h.a - fee);
         return `<li><button class="hitem" data-i="${i}">
           <div class="h-top"><span class="h-tag inv">${f.label}</span><span class="h-expr"><span>${h.e && h.e.length > 1 ? sumHTML(h.e) + ' = ' : ''}${C.fmtMoney(h.a)}</span></span></div>
-          <span class="h-res">${C.fmtMoney(f.tax ? h.a + fee : h.a - fee)}</span>
-          <span class="h-sub">${f.tax ? 'tax' : 'fee'} ${C.fmtMoney(fee)} · ${fmtTime(h.t)}</span></button></li>`;
+          <span class="h-res">${res}</span>
+          <span class="h-sub">${f.tax ? 'tax' : 'fee'} ${C.fmtMoney(fee)} · ${fmtTime(h.t)}</span></button>${copyBtn(res)}</li>`;
       }
       const v = { x: des(h.x), frac: h.f };
       const fr = h.f && !C.isInt(v.x) ? C.toFrac(v.x, settings.prec) : null;
       return `<li><button class="hitem" data-i="${i}">
         <div class="h-top"><span class="h-tag">${fmtTime(h.t)}</span><span class="h-expr"><span>${h.e}</span></span></div>
         <span class="h-res">${fr ? fracHTML(fr) : C.fmtDec(v.x)}</span>
-        ${fr ? `<span class="h-sub">= ${C.fmtDec(v.x)}</span>` : ''}</button></li>`;
+        ${fr ? `<span class="h-sub">= ${C.fmtDec(v.x)}</span>` : ''}</button>${copyBtn(fr ? C.fracText(fr) : C.fmtDec(v.x))}</li>`;
     }).join('');
   }
   const escapeHTML = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

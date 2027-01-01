@@ -351,6 +351,9 @@
     return s + (fr.w ? group(String(fr.w)) + ' ' : '') + fr.n + '/' + fr.d;
   }
 
+  // What lands on the clipboard: plain characters other apps read as a number (no $, commas or ≈).
+  const forCopy = (s) => s.replace(/^≈ /, '').replace(/[$,]/g, '').replace(/−/g, '-');
+
   /* ---------- timecode ---------- */
   const RATES = [
     { id: '23.976', label: '23.976 fps', nominal: 24, fps: 24000 / 1001 },
@@ -425,7 +428,7 @@
 
   const api = {
     CalcError, Q, F, ZERO, ONE, add, sub, mul, div, neg, pow, sqrt, toNum, isInt, isZero, sign,
-    evaluate, trimTrailing, hasFraction, fmtDec, toFrac, fracText, group,
+    evaluate, trimTrailing, hasFraction, fmtDec, toFrac, fracText, forCopy, group,
     FEES, feeById, pctOf, feeOn, grossFor, beforeTax, sumCents, fmtMoney,
     RATES, rateById, digitsToTC, tcToFrames, framesToTC, formatTC, framesToTCString, framesToDigits, realTime, feet35,
   };

@@ -84,6 +84,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .fr sub { top: .1em; }
 .ph { display: inline-block; width: .55em; height: .75em; border: .09em solid currentColor; border-radius: .12em; opacity: .45; vertical-align: -.05em; }
 
+/* tap a result to copy it */
+[data-copy] { cursor: pointer; }
+.cp { width: 13px; height: 13px; margin-right: 6px; color: var(--dim); opacity: .75; vertical-align: -.08em; }
+.res .cp { width: 18px; height: 18px; margin-right: 8px; vertical-align: middle; } /* 26px in all: fit() in app.js counts on it */
+.copied, .copied * { color: var(--accent) !important; opacity: 1 !important; }
+
 @keyframes shake { 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
 .shake { animation: shake .22s ease; }
 
@@ -145,9 +151,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .tc .res { font-family: var(--mono); color: var(--text); font-weight: 400; letter-spacing: -.02em; }
 .tc .expr { font-family: var(--mono); font-size: 15px; color: var(--dim); min-height: 1.2em; }
 .dz { color: var(--faint); }
-.reads { flex: none; display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 10px 0 6px; font-size: 14px; }
+.reads { flex: none; display: grid; grid-template-columns: auto 1fr; margin: 8px 0 4px; font-size: 14px; line-height: 24px; }
 .reads dt { color: var(--dim); }
-.reads dd { margin: 0; text-align: right; font-family: var(--mono); color: #d9d9df; font-variant-numeric: tabular-nums; }
+.reads dd { margin: 0; padding-left: 12px; text-align: right; font-family: var(--mono); color: #d9d9df; font-variant-numeric: tabular-nums; }
 
 /* invoice */
 .feeseg { display: grid; grid-template-columns: 1.15fr .8fr 1.05fr; gap: 3px; background: var(--panel); border-radius: 14px; padding: 3px; margin: 4px 0 2px; flex: none; }
@@ -177,6 +183,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .txtbtn.left { text-align: left; color: var(--err); }
 .txtbtn.right { text-align: right; font-weight: 600; }
 .hlist { list-style: none; margin: 0; padding: 0 16px max(env(safe-area-inset-bottom), 16px); overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; flex: 1; -webkit-user-select: none; user-select: none; }
+.hlist li { position: relative; }
+.hcopy { position: absolute; left: -10px; top: 27px; width: 44px; height: 44px; display: grid; place-items: center; }
+.hcopy .cp { width: 19px; height: 19px; margin: 0; }
 .hitem { display: block; width: 100%; text-align: right; padding: 12px 2px; border-bottom: 1px solid var(--line); }
 .hitem:active { background: var(--panel); }
 .h-top { display: flex; justify-content: space-between; gap: 10px; color: var(--dim); font-size: 15px; }
@@ -185,7 +194,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .h-tag { flex: none; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: var(--panel); color: var(--dim); align-self: center; }
 .h-tag.tc { color: #45dcc6; }
 .h-tag.inv { color: #86b6ff; }
-.h-res { display: block; font-size: 28px; font-weight: 300; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.h-res { display: block; font-size: 28px; font-weight: 300; margin-top: 2px; padding-left: 40px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .h-res .mono { font-family: var(--mono); font-size: .8em; }
 .h-sub { color: var(--dim); font-size: 13px; font-family: var(--mono); }
 .empty-note { color: var(--dim); text-align: center; padding: 60px 20px; font-size: 15px; line-height: 1.5; }
@@ -203,7 +212,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .abtn:active { background: #2e2e34; }
 
 .toast { position: fixed; left: 50%; top: calc(max(env(safe-area-inset-top), 10px) + 52px); transform: translate(-50%, -6px); z-index: 40;
-  background: #2b2b31; color: var(--text); padding: 8px 14px; border-radius: 999px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
+  background: #2b2b31; color: var(--text); padding: 8px 14px; border-radius: 999px; font-size: 14px; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 </style>
 </head>
